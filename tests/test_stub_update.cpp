@@ -240,8 +240,11 @@ TEST_CASE("an updated install uninstalls to nothing and says nothing")
     REQUIRE(box.install("3", kNew).is_ok());
     CHECK(box.times_recorded(L"old.dll") == 1);
 
-    // Forge's own leftovers go with its folder.
-    put(box.dir + L"\\.lw\\kept-0\\0.lw-old\\cutline.exe");
+    // Forge's own leftovers go with its folder: a saved original an update could
+    // not delete because it was running, and a folder whose originals were taken
+    // out again.
+    put(box.dir + L"\\.lw\\backup\\7.lw-old\\cutline.exe");
+    REQUIRE(ensure_directory_exists(box.dir + L"\\.lw\\kept-0\\0.lw-old").is_ok());
 
     CHECK(box.uninstall().empty());
     CHECK_FALSE(exists(box.dir));
@@ -372,6 +375,21 @@ TEST_CASE("a saved original that cannot be put back is kept, and the message say
     // An install that succeeds clears its own originals and leaves this one.
     REQUIRE(box.install("2", kNew).is_ok());
     CHECK(get(kept) == "original");
+
+    // So does an uninstall, which removes everything around it.
+    const std::vector<std::string> warnings = box.uninstall();
+    CHECK(get(kept) == "original");
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find(to_utf8(box.dir + L"\\.lw\\kept-0")) != std::string::npos);
+    CHECK_FALSE(exists(box.dir + L"\\cutline.exe"));
+    CHECK_FALSE(exists(box.dir + L"\\.lw\\uninstall.exe"));
+    CHECK_FALSE(exists(box.dir + L"\\.lw\\install.manifest"));
+
+    // Once it has been taken out, installing and removing leaves nothing again.
+    REQUIRE(DeleteFileW(kept.c_str()));
+    REQUIRE(box.install("3", kNew).is_ok());
+    CHECK(box.uninstall().empty());
+    CHECK_FALSE(exists(box.dir));
 }
 
 TEST_CASE("an install does not start over an original that can be neither restored nor moved")

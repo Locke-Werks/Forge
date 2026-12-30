@@ -126,6 +126,10 @@ struct InstallRecord
 inline constexpr const wchar_t* kMetaDir = L".lw";
 inline constexpr const wchar_t* kUninstallerName = L"uninstall.exe";
 
+/// Folders in kMetaDir, numbered, with originals that undoing an install could
+/// not put back. An uninstall leaves them.
+inline constexpr const wchar_t* kKeptPrefix = L"kept-";
+
 /// The payload path lwforge stores the uninstaller at. The stub extracts it
 /// like any other member, which is what makes the uninstaller a signed binary
 /// rather than a copy the installer stamps out at runtime.
@@ -190,8 +194,9 @@ Status run_uninstall(const std::wstring& install_dir,
 /// The last step of an uninstall, run from a copy of the uninstaller outside the
 /// install directory once run_uninstall has returned and its process has exited.
 ///
-/// Removes the .lw folder, and the install directory only when that leaves it
-/// empty. Anything else in there is not Forge's to delete.
+/// Removes the .lw folder, except originals kept by a failed undo, and the
+/// install directory only when that leaves it empty. Anything else in there is
+/// not Forge's to delete.
 Status finish_uninstall(const std::wstring& install_dir);
 
 /// Detects an already-installed version. Returns an empty string when absent.

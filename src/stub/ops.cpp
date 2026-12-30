@@ -195,7 +195,7 @@ bool exists(const std::wstring& path)
 /// A reparse point that stands for another place, as a junction or a symbolic
 /// link does. Other reparse points, a OneDrive folder among them, hold their own
 /// content and are ordinary directories here.
-bool is_directory_link(const WIN32_FIND_DATAW& find)
+bool is_link_entry(const WIN32_FIND_DATAW& find)
 {
     return (find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
            (find.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
@@ -278,7 +278,7 @@ bool list_contents(const std::wstring& root, const std::wstring& relative, const
             continue;
         }
         const bool descend = (find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
-                             !is_directory_link(find);
+                             !is_link_entry(find);
         if (!descend || !list_contents(root, child + L"\\", skip, limit, out))
         {
             out.push_back(child);
@@ -286,6 +286,67 @@ bool list_contents(const std::wstring& root, const std::wstring& relative, const
     } while (out.size() <= limit && FindNextFileW(handle, &find));
     FindClose(handle);
     return any;
+}
+
+/// True when there is a file or a link somewhere below. Empty directories do not
+/// count.
+bool holds_files(const std::wstring& path)
+{
+    WIN32_FIND_DATAW find{};
+    const HANDLE handle = FindFirstFileW(long_path(path + L"\\*").c_str(), &find);
+    if (handle == INVALID_HANDLE_VALUE)
+    {
+        // Unreadable is not empty.
+        return GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND;
+    }
+    bool found = false;
+    do
+    {
+        const std::wstring name = find.cFileName;
+        if (name == L"." || name == L"..")
+        {
+            continue;
+        }
+        found = (find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+                is_link_entry(find) || holds_files(path + L"\\" + name);
+    } while (!found && FindNextFileW(handle, &find));
+    FindClose(handle);
+    return found;
+}
+
+/// Splits what is directly in the meta directory into the folders of originals
+/// that an undo could not put back, and everything else.
+///
+/// The originals are not Forge's to delete although they are in its folder: an
+/// install may have written over a file that was there before the product.
+void sort_meta(const std::wstring& meta, std::vector<std::wstring>& kept,
+               std::vector<std::wstring>& other)
+{
+    if (is_directory_link(meta))
+    {
+        return;
+    }
+    WIN32_FIND_DATAW find{};
+    const HANDLE handle = FindFirstFileW(long_path(meta + L"\\*").c_str(), &find);
+    if (handle == INVALID_HANDLE_VALUE)
+    {
+        return;
+    }
+    do
+    {
+        const std::wstring name = find.cFileName;
+        if (name == L"." || name == L"..")
+        {
+            continue;
+        }
+        const std::wstring path = meta + L"\\" + name;
+        const bool is_kept = (find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+                             !is_link_entry(find) &&
+                             _wcsnicmp(name.c_str(), kKeptPrefix, wcslen(kKeptPrefix)) == 0 &&
+                             holds_files(path);
+        (is_kept ? kept : other).push_back(path);
+    } while (FindNextFileW(handle, &find));
+    FindClose(handle);
 }
 
 /// Adds what an earlier version recorded and this one no longer ships, so the
@@ -382,7 +443,7 @@ bool is_directory_link(const std::wstring& path)
         return false;
     }
     FindClose(handle);
-    return is_directory_link(find);
+    return is_link_entry(find);
 }
 
 std::wstring link_on_the_way(const std::wstring& install_dir, const std::wstring& relative)
@@ -1516,6 +1577,16 @@ Status run_uninstall(const std::wstring& install_dir, std::vector<std::string>* 
             }
             warnings->push_back(text + (left.size() > kNamed ? " and more" : ""));
         }
+
+        std::vector<std::wstring> kept;
+        std::vector<std::wstring> other;
+        sort_meta(install_dir + L"\\" + kMetaDir, kept, other);
+        for (const std::wstring& path : kept)
+        {
+            warnings->push_back(to_utf8(path) +
+                                " was kept, because it holds original files that an interrupted or"
+                                " failed install replaced and could not put back");
+        }
     }
 
     return Status::ok();
@@ -1547,7 +1618,29 @@ Status finish_uninstall(const std::wstring& install_dir)
         }
     }
 
-    remove_directory_tree(install_dir + L"\\" + kMetaDir);
+    const std::wstring meta = install_dir + L"\\" + kMetaDir;
+    std::vector<std::wstring> kept;
+    std::vector<std::wstring> other;
+    sort_meta(meta, kept, other);
+    if (kept.empty())
+    {
+        remove_directory_tree(meta);
+    }
+    for (const std::wstring& path : other)
+    {
+        const DWORD attributes = GetFileAttributesW(long_path(path).c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES)
+        {
+            continue;
+        }
+        if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        {
+            remove_directory_tree(path);
+            continue;
+        }
+        SetFileAttributesW(long_path(path).c_str(), FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(long_path(path).c_str());
+    }
     remove_recorded_directories(install_dir, record);
 
     // Asked first, because when the install directory is itself a link, removing

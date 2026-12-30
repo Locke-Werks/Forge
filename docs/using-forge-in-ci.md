@@ -133,7 +133,8 @@ From v0.4.2 setup also refuses to install through a directory link inside the
 install directory, because it would replace files in the folder the link points
 to. The install directory itself may be a link. If undoing an interrupted or
 failed install cannot put an original file back, the file is kept below
-`.lw\kept-<n>` and the message gives its path; before, it was deleted. And a run
+`.lw\kept-<n>` and the message gives its path; before, it was deleted. An
+uninstall leaves such a folder too, and names it in a warning. And a run
 with `/S` never opens a window: without a console or a redirected stdout, its
 messages used to appear in a message box.
 

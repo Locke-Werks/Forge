@@ -183,7 +183,7 @@ Undone undo_all(const std::wstring& install_dir, const std::vector<JournalRecord
         std::wstring kept;
         for (uint32_t n = 0;; ++n)
         {
-            kept = meta + L"\\kept-" + std::to_wstring(n);
+            kept = meta + L"\\" + kKeptPrefix + std::to_wstring(n);
             if (GetFileAttributesW(long_path(kept).c_str()) == INVALID_FILE_ATTRIBUTES)
             {
                 break;
