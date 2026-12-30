@@ -24,6 +24,21 @@ struct JournalRecord
     std::wstring b;
 };
 
+/// What undoing a journal came to.
+struct Undone
+{
+    size_t records = 0;
+
+    /// Full paths of the saved originals that could not be put back, where they
+    /// are now. Normally below .lw\kept-<n>, out of the way of the next install,
+    /// which clears .lw\backup when it succeeds.
+    std::vector<std::wstring> kept;
+
+    /// The originals could not be moved there either. The journal is still on
+    /// disk so that the next run tries again, and no install may start over it.
+    bool journal_kept = false;
+};
+
 /// A write-ahead log of file mutations, so a failed install can be undone.
 ///
 /// Records are appended AND FLUSHED BEFORE the mutation they describe, never
@@ -46,7 +61,7 @@ class Journal
     /// Undoes every recorded operation in reverse, best effort. A rollback that
     /// hits an error keeps going: leaving nine of ten changes reverted beats
     /// stopping at the first one.
-    void rollback();
+    Undone rollback();
 
     /// Discards the saved originals and removes the journal. After this the
     /// install is the state of record.
@@ -57,9 +72,8 @@ class Journal
 
     /// Rolls back a journal left behind by a crashed install.
     ///
-    /// Returns the number of records undone, or zero when there was nothing to
-    /// recover, which is the normal case.
-    static size_t recover(const std::wstring& install_dir);
+    /// Zero records when there was nothing to recover, which is the normal case.
+    static Undone recover(const std::wstring& install_dir);
 
     /// Where the saved original of a replaced file goes. Kept inside the
     /// install directory so the rename that creates it is same-volume, which

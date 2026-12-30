@@ -112,6 +112,31 @@ product and scope, updates it in place and records the full path. Otherwise, or
 when `/D=` names another directory, it installs normally, leaves the old copy
 alone and says so in a warning.
 
+An uninstall removes only what the install recorded, plus Forge's own `.lw`
+folder, from **v0.4.2 or later**. Before it, the last step deleted everything
+below the install directory, files Forge never installed included, and followed
+directory links out of it: with `/D=D:\` that was the drive. Now the directory
+goes only when it is empty. Otherwise it stays, and a warning names what is in
+it. That is not a failure: the exit code is still 0.
+
+**A product that writes files into its install directory has to remove them
+itself**, in a `pre_uninstall` or `post_uninstall` hook. Up to v0.4.1 such files
+went with the directory. From v0.4.2 they stay and are named in the warning.
+
+An update built with v0.4.2 keeps a file that the old version installed and the
+new one no longer ships in the manifest, so the next uninstall removes it. The
+update itself does not delete it. Updates built with v0.4.1 or earlier dropped
+such files from the manifest, so after one of those they are left behind and
+named.
+
+From v0.4.2 setup also refuses to install through a directory link inside the
+install directory, because it would replace files in the folder the link points
+to. The install directory itself may be a link. If undoing an interrupted or
+failed install cannot put an original file back, the file is kept below
+`.lw\kept-<n>` and the message gives its path; before, it was deleted. And a run
+with `/S` never opens a window: without a console or a redirected stdout, its
+messages used to appear in a message box.
+
 An uninstaller that cannot remove a file says which one from **v0.4.1 or
 later**. Before it, a locked file was queued for deletion at the next reboot and
 the result of that queuing was discarded, so the uninstall reported success

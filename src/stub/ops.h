@@ -148,7 +148,20 @@ using ProgressFn = std::function<bool(float fraction, const std::wstring& status
 Status fault_check(uint32_t step);
 
 /// Deletes a directory and everything under it. Missing is success.
+///
+/// A directory link is deleted as a link, and what it points to is left alone.
+/// Only for directories that are Forge's own: never for the install directory,
+/// which can hold files that belong to the user.
 void remove_directory_tree(const std::wstring& path);
+
+/// True for a junction or a symbolic link to a directory.
+[[nodiscard]] bool is_directory_link(const std::wstring& path);
+
+/// The first directory link on the way from install_dir to the file at relative,
+/// or an empty string when there is none. install_dir itself may be a link: that
+/// is where the user chose to install.
+[[nodiscard]] std::wstring link_on_the_way(const std::wstring& install_dir,
+                                           const std::wstring& relative);
 
 /// Creates a directory and any missing parents.
 Status ensure_directory_exists(const std::wstring& path);
@@ -176,9 +189,12 @@ Status run_uninstall(const std::wstring& install_dir,
 
 /// The last step of an uninstall, run from a copy of the uninstaller outside the
 /// install directory once run_uninstall has returned and its process has exited.
+///
+/// Removes the .lw folder, and the install directory only when that leaves it
+/// empty. Anything else in there is not Forge's to delete.
 Status finish_uninstall(const std::wstring& install_dir);
 
-/// Detects an already-installed version.Returns an empty string when absent.
+/// Detects an already-installed version. Returns an empty string when absent.
 std::wstring installed_version(const InstallPlan& plan);
 
 /// The InstallLocation in Add/Remove Programs for this product, empty when there

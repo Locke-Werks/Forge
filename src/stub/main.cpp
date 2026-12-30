@@ -237,6 +237,9 @@ bool apply_option_overrides(const Options& options, InstallPlan& plan, std::stri
     return true;
 }
 
+/// Set once from the command line. A silent run never opens a window.
+bool g_silent = false;
+
 void write_console(const std::string& text)
 {
     // A GUI-subsystem process has no console of its own, which makes writing
@@ -262,11 +265,16 @@ void write_console(const std::string& text)
         }
     }
 
-    // Neither redirected nor attached, which is a double-click from Explorer.
-    // A message box beats appearing to do nothing. Safe for automation because
-    // anything scripted redirects stdout and took the branch above.
+    // Neither redirected nor attached. For --check-only that is a double-click
+    // on a shortcut, and a message box beats appearing to do nothing. A silent
+    // run gets nothing: a deployment tool or another program started it without
+    // a console, and a box there waits for a click nobody will make.
     if (out == nullptr || out == INVALID_HANDLE_VALUE)
     {
+        if (g_silent)
+        {
+            return;
+        }
         MessageBoxW(nullptr, to_wide(text).c_str(), L"Setup", MB_ICONINFORMATION | MB_OK);
         return;
     }
@@ -311,7 +319,10 @@ Status relaunch_to_finish(const std::wstring& self, const std::wstring& install_
         return Status::error(Code::IoError, win32_message("CopyFileW", GetLastError()));
     }
 
-    std::wstring command = L"\"" + copy + L"\" --finish-uninstall \"" + install_dir + L"\" " +
+    // A backslash before the closing quote would escape it, and the copy would
+    // not recognise its own command line. The dot names the same directory.
+    const std::wstring dir = install_dir.back() == L'\\' ? install_dir + L"." : install_dir;
+    std::wstring command = L"\"" + copy + L"\" --finish-uninstall \"" + dir + L"\" " +
                            std::to_wstring(GetCurrentProcessId());
 
     STARTUPINFOW si{};
@@ -342,7 +353,9 @@ std::wstring install_dir_from_uninstaller(const std::wstring& self)
     {
         return {};
     }
-    return meta.substr(0, slash);
+    const std::wstring dir = meta.substr(0, slash);
+    // "D:" alone is the current directory of that drive, not its root.
+    return dir.size() == 2 && dir[1] == L':' ? dir + L"\\" : dir;
 }
 
 int run_uninstall_mode(const Options& options, const std::wstring& self)
@@ -406,7 +419,7 @@ int run_uninstall_mode(const Options& options, const std::wstring& self)
 
     if (!warnings.empty() && !options.silent)
     {
-        std::string message = "Uninstall finished, but some cleanup steps did not complete:\n";
+        std::string message = "Uninstall finished, but not everything was removed or cleaned up:\n";
         for (const std::string& warning : warnings)
         {
             message += "\n" + warning;
@@ -414,7 +427,8 @@ int run_uninstall_mode(const Options& options, const std::wstring& self)
         MessageBoxW(nullptr, to_wide(message).c_str(), L"Uninstall", MB_ICONWARNING | MB_OK);
     }
 
-    // Everything is gone except this running image and the directory holding it.
+    // Everything the install recorded is gone except this running image, the
+    // directory holding it, and any file that was named above as in use.
     relaunch_to_finish(self, install_dir);
 
     // The removal succeeded, so the product is gone either way. 1603 rather than
@@ -435,6 +449,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
 
     const Options options = parse_command_line();
+    g_silent = options.silent;
 
     std::wstring self;
     if (Status s = self_path(self); !s)

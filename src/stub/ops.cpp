@@ -9,6 +9,7 @@
 #include <shobjidl.h>
 
 #include <algorithm>
+#include <set>
 
 #include "actions.h"
 #include "folders.h"
@@ -186,6 +187,160 @@ Removal delete_tree_entry(const std::wstring& path)
     return Removal::Blocked;
 }
 
+bool exists(const std::wstring& path)
+{
+    return GetFileAttributesW(long_path(path).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+/// A reparse point that stands for another place, as a junction or a symbolic
+/// link does. Other reparse points, a OneDrive folder among them, hold their own
+/// content and are ordinary directories here.
+bool is_directory_link(const WIN32_FIND_DATAW& find)
+{
+    return (find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+           (find.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+           IsReparseTagNameSurrogate(find.dwReserved0);
+}
+
+struct NoCaseLess
+{
+    bool operator()(const std::wstring& a, const std::wstring& b) const
+    {
+        return _wcsicmp(a.c_str(), b.c_str()) < 0;
+    }
+};
+using PathSet = std::set<std::wstring, NoCaseLess>;
+
+/// Removes the directories the install created, those that are empty.
+///
+/// The parents of every recorded path count as recorded. The manifest names only
+/// the directory a file is in, so for "a\b\c.txt" it holds "a\b" and not "a".
+void remove_recorded_directories(const std::wstring& install_dir, const InstallRecord& record)
+{
+    PathSet found;
+    const auto add_parents = [&found](const std::wstring& path) {
+        for (size_t slash = path.find(L'\\'); slash != std::wstring::npos;
+             slash = path.find(L'\\', slash + 1))
+        {
+            found.insert(path.substr(0, slash));
+        }
+    };
+    for (const std::wstring& file : record.files)
+    {
+        add_parents(file);
+    }
+    for (const std::wstring& dir : record.directories)
+    {
+        add_parents(dir + L"\\");
+    }
+
+    // Deepest first, so a parent is only attempted once its children are gone.
+    std::vector<std::wstring> dirs(found.begin(), found.end());
+    std::sort(dirs.begin(), dirs.end(),
+              [](const std::wstring& a, const std::wstring& b) { return a.size() > b.size(); });
+    for (const std::wstring& dir : dirs)
+    {
+        // A link is not the directory the install created, and removing it
+        // succeeds however full its target is.
+        if (link_on_the_way(install_dir, dir + L"\\").empty())
+        {
+            RemoveDirectoryW(long_path(install_dir + L"\\" + dir).c_str());
+        }
+    }
+}
+
+/// Collects what is in a directory, up to one entry more than limit so the
+/// caller can tell that there is more. A directory is named only when it is
+/// empty, unreadable or a link; otherwise its contents are. Returns false when
+/// nothing was found.
+bool list_contents(const std::wstring& root, const std::wstring& relative, const PathSet& skip,
+                   size_t limit, std::vector<std::wstring>& out)
+{
+    WIN32_FIND_DATAW find{};
+    const HANDLE handle =
+        FindFirstFileW(long_path(root + L"\\" + relative + L"*").c_str(), &find);
+    if (handle == INVALID_HANDLE_VALUE)
+    {
+        return false;
+    }
+    bool any = false;
+    do
+    {
+        const std::wstring name = find.cFileName;
+        if (name == L"." || name == L"..")
+        {
+            continue;
+        }
+        any = true;
+        const std::wstring child = relative + name;
+        if (skip.count(child) != 0)
+        {
+            continue;
+        }
+        const bool descend = (find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+                             !is_directory_link(find);
+        if (!descend || !list_contents(root, child + L"\\", skip, limit, out))
+        {
+            out.push_back(child);
+        }
+    } while (out.size() <= limit && FindNextFileW(handle, &find));
+    FindClose(handle);
+    return any;
+}
+
+/// Adds what an earlier version recorded and this one no longer ships, so the
+/// next uninstall still removes it. Nothing is deleted here.
+///
+/// Only from the record, never from what is on disk: a file nobody recorded is
+/// not Forge's. And only from a record of this product, because two products can
+/// have been pointed at one directory.
+void carry_over(const std::wstring& install_dir, const InstallRecord& previous,
+                InstallRecord& record)
+{
+    if (_wcsicmp(previous.arp_key.c_str(), record.arp_key.c_str()) != 0)
+    {
+        return;
+    }
+
+    const auto is_file = [](const std::wstring& path) {
+        const DWORD attributes = GetFileAttributesW(long_path(path).c_str());
+        return attributes != INVALID_FILE_ATTRIBUTES &&
+               (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    };
+    const auto merge = [](const std::vector<std::wstring>& from, std::vector<std::wstring>& to,
+                          const auto& wanted) {
+        PathSet known(to.begin(), to.end());
+        for (const std::wstring& entry : from)
+        {
+            if (wanted(entry) && known.insert(entry).second)
+            {
+                to.push_back(entry);
+            }
+        }
+    };
+
+    // An entry whose file is gone is dropped. Whatever turns up under that name
+    // later is somebody else's.
+    merge(previous.files, record.files, [&](const std::wstring& relative) {
+        return is_file(install_dir + L"\\" + relative);
+    });
+    merge(previous.directories, record.directories, [&](const std::wstring& relative) {
+        return exists(install_dir + L"\\" + relative);
+    });
+    merge(previous.shortcuts, record.shortcuts, is_file);
+}
+
+std::string kept_message(const std::vector<std::wstring>& kept)
+{
+    std::string text = "these files from before the interrupted or failed install could not be put"
+                       " back, and are kept at:";
+    for (const std::wstring& path : kept)
+    {
+        text += "\n  " + to_utf8(path);
+    }
+    return text;
+}
+
 } // namespace
 
 Status fault_check(uint32_t step)
@@ -218,8 +373,40 @@ Status fault_check(uint32_t step)
     return Status::ok();
 }
 
+bool is_directory_link(const std::wstring& path)
+{
+    WIN32_FIND_DATAW find{};
+    const HANDLE handle = FindFirstFileW(long_path(path).c_str(), &find);
+    if (handle == INVALID_HANDLE_VALUE)
+    {
+        return false;
+    }
+    FindClose(handle);
+    return is_directory_link(find);
+}
+
+std::wstring link_on_the_way(const std::wstring& install_dir, const std::wstring& relative)
+{
+    for (size_t slash = relative.find(L'\\'); slash != std::wstring::npos;
+         slash = relative.find(L'\\', slash + 1))
+    {
+        std::wstring dir = install_dir + L"\\" + relative.substr(0, slash);
+        if (is_directory_link(dir))
+        {
+            return dir;
+        }
+    }
+    return {};
+}
+
 void remove_directory_tree(const std::wstring& path)
 {
+    if (is_directory_link(path))
+    {
+        RemoveDirectoryW(long_path(path).c_str());
+        return;
+    }
+
     WIN32_FIND_DATAW find{};
     const HANDLE handle = FindFirstFileW(long_path(path + L"\\*").c_str(), &find);
     if (handle != INVALID_HANDLE_VALUE)
@@ -234,6 +421,7 @@ void remove_directory_tree(const std::wstring& path)
             const std::wstring child = path + L"\\" + name;
             if ((find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
             {
+                // Checks for a link itself, before it looks inside.
                 remove_directory_tree(child);
             }
             else
@@ -592,7 +780,14 @@ Status place_member(const ContainerReader& reader, size_t index, const InstallPl
         // currently running: Windows permits renaming a mapped image, it
         // only forbids unlinking one. MOVEFILE_REPLACE_EXISTING is
         // deliberately NOT passed, because the destination must not exist.
-        const std::wstring backup_relative = Journal::backup_path_for(relative, backup_sequence++);
+        // Past any saved original an earlier update could not delete because it
+        // was still running. Colliding with one fails the rename, and the undo
+        // would then put that older file back over the current one.
+        std::wstring backup_relative;
+        do
+        {
+            backup_relative = Journal::backup_path_for(relative, backup_sequence++);
+        } while (lwi::stub::exists(plan.install_dir + L"\\" + backup_relative));
         const std::wstring backup = plan.install_dir + L"\\" + backup_relative;
 
         const size_t backup_slash = backup.find_last_of(L'\\');
@@ -774,6 +969,21 @@ Status run_install(const ContainerReader& reader, const Config& config, const In
     InstallRecord record;
     record.scope = plan.scope;
 
+    // Before anything is written, the recovery below included. Through a link,
+    // an install would replace a file of the same name in whatever folder the
+    // link points to, and delete the original once it succeeded.
+    for (const FileView& file : reader.files())
+    {
+        const std::wstring link = link_on_the_way(plan.install_dir, to_wide(file.path));
+        if (!link.empty())
+        {
+            return Status::error(Code::IoError,
+                                 to_utf8(link) + " is a link to another folder, and setup does not"
+                                                 " write through links inside the install folder."
+                                                 " Remove the link, then run setup again");
+        }
+    }
+
     if (Status s = ensure_directory(plan.install_dir); !s)
     {
         return s;
@@ -791,11 +1001,28 @@ Status run_install(const ContainerReader& reader, const Config& config, const In
     // An earlier install that crashed leaves an uncommitted journal. Undo it
     // before touching anything, so this install starts from a known state
     // rather than layering onto a half-written one.
-    if (const size_t undone = Journal::recover(plan.install_dir); undone != 0 && warnings != nullptr)
+    const Undone recovered = Journal::recover(plan.install_dir);
+    if (recovered.journal_kept)
     {
-        warnings->push_back("rolled back " + std::to_string(undone) +
+        return Status::error(Code::IoError,
+                             "an interrupted install could not be undone completely. Close whatever"
+                             " is using the files, then run setup again. " +
+                                 kept_message(recovered.kept));
+    }
+    if (recovered.records != 0 && warnings != nullptr)
+    {
+        warnings->push_back("rolled back " + std::to_string(recovered.records) +
                             " operations from an interrupted install");
     }
+    if (!recovered.kept.empty() && warnings != nullptr)
+    {
+        warnings->push_back(kept_message(recovered.kept));
+    }
+
+    // What the version being replaced installed. Read now, because save writes
+    // over it. No manifest is the ordinary case of a first install.
+    InstallRecord previous;
+    const bool has_previous = previous.load(plan.install_dir).is_ok();
 
     Journal journal;
     if (Status s = journal.begin(plan.install_dir); !s)
@@ -818,7 +1045,12 @@ Status run_install(const ContainerReader& reader, const Config& config, const In
         revert_associations(record);
         revert_services(record);
         revert_actions(record);
-        journal.rollback();
+        const Undone undone = journal.rollback();
+        if (!undone.kept.empty())
+        {
+            return Status::error(status.code(),
+                                 status.message() + "\n" + kept_message(undone.kept));
+        }
         return status;
     };
 
@@ -1068,7 +1300,15 @@ Status run_install(const ContainerReader& reader, const Config& config, const In
     record.product = plan.product;
     record.version = plan.version;
 
-    if (Status s = record.save(plan.install_dir); !s)
+    // On a copy, because a failure after this deletes the shortcuts in record,
+    // and those of the previous version are not this install's to undo.
+    InstallRecord manifest = record;
+    if (has_previous)
+    {
+        carry_over(plan.install_dir, previous, manifest);
+    }
+
+    if (Status s = manifest.save(plan.install_dir); !s)
     {
         return abort(s);
     }
@@ -1212,24 +1452,35 @@ Status run_uninstall(const std::wstring& install_dir, std::vector<std::string>* 
     // is the files and the directory holding them.
     uninstall_phase(Phase::PostUninstall);
 
+    // Already named, or about to be removed by finish_uninstall, so not part of
+    // what is reported as left behind.
+    PathSet accounted = {kMetaDir};
+
     for (const std::wstring& relative : record.files)
     {
+        // Behind a link is a file of the same name in another folder.
+        if (!link_on_the_way(install_dir, relative).empty())
+        {
+            continue;
+        }
+        const size_t before = at_reboot.size() + blocked.size();
         remove_file(install_dir + L"\\" + relative);
+        if (at_reboot.size() + blocked.size() != before)
+        {
+            accounted.insert(relative);
+        }
     }
 
-    // Deepest first, so a parent is only attempted once its children are gone.
-    std::vector<std::wstring> dirs = record.directories;
-    std::sort(dirs.begin(), dirs.end(),
-              [](const std::wstring& a, const std::wstring& b) { return a.size() > b.size(); });
-    for (const std::wstring& dir : dirs)
+    remove_recorded_directories(install_dir, record);
+
+    // The manifest stays while a file could not be removed, for finish_uninstall
+    // to try once more. The meta directory and the install directory are its job
+    // too: the uninstaller is running from inside the first, so its own image
+    // cannot be unlinked yet.
+    if (accounted.size() == 1)
     {
-        RemoveDirectoryW(long_path(install_dir + L"\\" + dir).c_str());
+        remove_file(install_dir + L"\\" + kMetaDir + L"\\" + kManifestName);
     }
-
-    // The manifest, then the meta directory, then the install directory itself.
-    // The uninstaller is running from inside the meta directory, so its own
-    // image cannot be unlinked yet; that is handled by the caller.
-    remove_file(install_dir + L"\\" + kMetaDir + L"\\" + kManifestName);
 
     // Name them. The uninstaller cannot close whatever holds these, and it is
     // not going to refuse the uninstall over them, so the one useful thing it
@@ -1249,6 +1500,22 @@ Status run_uninstall(const std::wstring& install_dir, std::vector<std::string>* 
                                 " is in use and could not be removed. Close whatever is using it,"
                                 " then delete it by hand");
         }
+
+        // What the user or the product put there. Not a failure, so it changes
+        // no exit code, but the folder is still on disk and this says why.
+        constexpr size_t kNamed = 10;
+        std::vector<std::wstring> left;
+        list_contents(install_dir, L"", accounted, kNamed, left);
+        if (!left.empty())
+        {
+            std::string text = to_utf8(install_dir) +
+                               " was kept, because it holds files that setup did not install: ";
+            for (size_t i = 0; i < left.size() && i < kNamed; ++i)
+            {
+                text += (i == 0 ? "" : ", ") + to_utf8(left[i]);
+            }
+            warnings->push_back(text + (left.size() > kNamed ? " and more" : ""));
+        }
     }
 
     return Status::ok();
@@ -1256,14 +1523,40 @@ Status run_uninstall(const std::wstring& install_dir, std::vector<std::string>* 
 
 Status finish_uninstall(const std::wstring& install_dir)
 {
-    // This deletes everything below the directory, from a process whose
-    // working directory is not the one that asked for it.
+    // This deletes from a process whose working directory is not the one that
+    // asked for it.
     if (!is_full_path(install_dir))
     {
         return Status::error(Code::InvalidArgument,
                              "not a full path: \"" + to_utf8(install_dir) + "\"");
     }
-    remove_directory_tree(install_dir);
+
+    // The manifest is still here only when run_uninstall found a file in use.
+    // Often that was the process that has exited since.
+    InstallRecord record;
+    if (record.load(install_dir))
+    {
+        for (const std::wstring& relative : record.files)
+        {
+            if (link_on_the_way(install_dir, relative).empty())
+            {
+                const std::wstring full = long_path(install_dir + L"\\" + relative);
+                SetFileAttributesW(full.c_str(), FILE_ATTRIBUTE_NORMAL);
+                DeleteFileW(full.c_str());
+            }
+        }
+    }
+
+    remove_directory_tree(install_dir + L"\\" + kMetaDir);
+    remove_recorded_directories(install_dir, record);
+
+    // Asked first, because when the install directory is itself a link, removing
+    // it succeeds with files still behind it.
+    std::vector<std::wstring> left;
+    if (!list_contents(install_dir, L"", {}, 0, left))
+    {
+        RemoveDirectoryW(long_path(install_dir).c_str());
+    }
     return Status::ok();
 }
 
