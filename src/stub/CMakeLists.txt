@@ -13,6 +13,7 @@ add_library(lwstub_ops STATIC
     hooks.cpp
     journal.cpp
     services.cpp
+    undo.cpp
     usercontext.cpp
 )
 

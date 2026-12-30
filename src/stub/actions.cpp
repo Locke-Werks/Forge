@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "lwi/win_file.h"
+#include "undo.h"
 
 namespace lwi::stub
 {
@@ -267,6 +268,66 @@ bool same_path(const std::wstring& a, const std::wstring& b)
     return _wcsicmp(a.c_str(), b.c_str()) == 0;
 }
 
+std::wstring join_path(const std::vector<std::wstring>& parts)
+{
+    std::wstring out;
+    for (size_t i = 0; i < parts.size(); ++i)
+    {
+        if (i != 0)
+        {
+            out += L';';
+        }
+        out += parts[i];
+    }
+    return out;
+}
+
+bool holds_path(const std::vector<std::wstring>& parts, const std::wstring& path)
+{
+    return std::any_of(parts.begin(), parts.end(),
+                       [&](const std::wstring& part) { return same_path(part, path); });
+}
+
+/// Takes one entry out of PATH and leaves the others, which may be newer than
+/// the install.
+void remove_path_entry(HKEY hive, const std::wstring& key, const std::wstring& name,
+                       const std::wstring& entry, bool existed, const std::wstring& prior,
+                       DWORD prior_type)
+{
+    std::wstring current;
+    DWORD type = REG_SZ;
+    if (!read_value(hive, key, name, current, type))
+    {
+        return;
+    }
+    // An action may append several folders at once, and one of them can have been
+    // in PATH before.
+    const std::vector<std::wstring> added = split_path(entry);
+    const std::vector<std::wstring> before = split_path(prior);
+    std::vector<std::wstring> parts = split_path(current);
+    if (std::erase_if(parts, [&](const std::wstring& part) {
+            return holds_path(added, part) && !holds_path(before, part);
+        }) == 0)
+    {
+        return;
+    }
+
+    if (existed && parts == before)
+    {
+        // Nobody else changed it, so it goes back exactly as it was, empty
+        // segments included.
+        write_value(hive, key, name, prior, prior_type);
+    }
+    else if (!existed && parts.empty())
+    {
+        delete_value(hive, key, name);
+    }
+    else
+    {
+        write_value(hive, key, name, join_path(parts), type);
+    }
+}
+
 } // namespace
 
 std::wstring registry_existing_ancestor(bool machine, const std::wstring& subkey)
@@ -373,24 +434,12 @@ Status apply_actions(const Config& config, const InstallPlan& plan, InstallRecor
                 next_type = existed ? prior_type : REG_EXPAND_SZ;
 
                 std::vector<std::wstring> parts = split_path(prior);
-                const bool already = std::any_of(
-                    parts.begin(), parts.end(),
-                    [&](const std::wstring& part) { return same_path(part, value); });
-                if (already)
+                if (holds_path(parts, value))
                 {
                     continue;
                 }
                 parts.push_back(value);
-
-                next.clear();
-                for (size_t p = 0; p < parts.size(); ++p)
-                {
-                    if (p != 0)
-                    {
-                        next += L';';
-                    }
-                    next += parts[p];
-                }
+                next = join_path(parts);
             }
 
             if (Status s = write_value(hive, key, name, next, next_type); !s)
@@ -412,6 +461,12 @@ Status apply_actions(const Config& config, const InstallPlan& plan, InstallRecor
             record.undo.set(u + "existed", existed ? "true" : "false");
             record.undo.set(u + "prior", to_utf8(prior));
             record.undo.set(u + "prior_type", std::to_string(prior_type));
+            if (type == "path_append")
+            {
+                // An uninstaller from before v0.4.2 does not know this key and
+                // restores prior.
+                record.undo.set(u + "entry", to_utf8(value));
+            }
         }
     }
 
@@ -422,6 +477,76 @@ Status apply_actions(const Config& config, const InstallPlan& plan, InstallRecor
         broadcast_environment_change();
     }
     return Status::ok();
+}
+
+void name_path_entries(const Config& config, const InstallPlan& plan, Config& undo)
+{
+    const auto is_unnamed_path = [](const Config& entry) {
+        const std::wstring key = to_wide(entry.get("key"));
+        return entry.get("kind") == "registry" && !entry.has("entry") &&
+               (same_path(key, kMachineEnvKey) || same_path(key, kUserEnvKey)) &&
+               same_path(to_wide(entry.get("name")), L"Path");
+    };
+
+    std::vector<std::wstring> wanted;
+    const size_t count = config.array_size("actions");
+    for (size_t i = 0; i < count; ++i)
+    {
+        const std::string prefix = "actions." + std::to_string(i) + ".";
+        if (config.get(prefix + "type") == "path_append")
+        {
+            wanted.push_back(expand_tokens(to_wide(config.get(prefix + "value")), plan));
+        }
+    }
+    const std::wstring below = plan.install_dir + L"\\";
+    const auto is_ours = [&](const std::wstring& part) {
+        return same_path(part, plan.install_dir) ||
+               _wcsnicmp(part.c_str(), below.c_str(), below.size()) == 0 ||
+               holds_path(wanted, part);
+    };
+
+    const std::vector<Config> entries = undo_entries(undo);
+    std::vector<Config> named;
+    for (size_t i = 0; i < entries.size(); ++i)
+    {
+        Config entry = entries[i];
+        if (!is_unnamed_path(entry))
+        {
+            named.push_back(std::move(entry));
+            continue;
+        }
+
+        // What PATH was once this one had been added: what the next one found,
+        // or for the last one what it is now.
+        const auto next = std::find_if(
+            entries.begin() + static_cast<std::ptrdiff_t>(i) + 1, entries.end(),
+            [&](const Config& other) {
+                return is_unnamed_path(other) && other.get("hive") == entry.get("hive");
+            });
+        std::wstring after;
+        if (next != entries.end())
+        {
+            after = to_wide(next->get("prior"));
+        }
+        else
+        {
+            DWORD type = REG_SZ;
+            const HKEY hive = entry.get("hive") == "HKLM" ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
+            read_value(hive, to_wide(entry.get("key")), L"Path", after, type);
+        }
+
+        const std::vector<std::wstring> before = split_path(to_wide(entry.get("prior")));
+        for (const std::wstring& part : split_path(after))
+        {
+            if (!holds_path(before, part) && is_ours(part))
+            {
+                entry.set("entry", to_utf8(part));
+                named.push_back(std::move(entry));
+                break;
+            }
+        }
+    }
+    undo = undo_from_entries(named);
 }
 
 void revert_actions(const InstallRecord& record)
@@ -444,11 +569,16 @@ void revert_actions(const InstallRecord& record)
         const std::wstring key = to_wide(record.undo.get(u + "key"));
         const std::wstring name = to_wide(record.undo.get(u + "name"));
 
-        if (record.undo.get_bool(u + "existed"))
+        const std::wstring prior = to_wide(record.undo.get(u + "prior"));
+        const DWORD type = static_cast<DWORD>(record.undo.get_int(u + "prior_type", REG_SZ));
+
+        if (const std::wstring entry = to_wide(record.undo.get(u + "entry")); !entry.empty())
         {
-            const std::wstring prior = to_wide(record.undo.get(u + "prior"));
-            const DWORD type =
-                static_cast<DWORD>(record.undo.get_int(u + "prior_type", REG_SZ));
+            remove_path_entry(hive, key, name, entry, record.undo.get_bool(u + "existed"), prior,
+                              type);
+        }
+        else if (record.undo.get_bool(u + "existed"))
+        {
             write_value(hive, key, name, prior, type);
         }
         else

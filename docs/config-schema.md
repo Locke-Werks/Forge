@@ -232,9 +232,15 @@ Everything writable is captured before it is written and restored on uninstall.
 Keys the install created are pruned leaf-first, stopping at the deepest ancestor
 that already existed, and only while each key is empty.
 
+An update keeps what the first install captured, so an uninstall after it returns
+to the state from before the product, not to what the previous version wrote. An
+action the new version no longer has is not undone by the update; the uninstall
+does that.
+
 `path_append` preserves the existing value type. PATH is normally
 `REG_EXPAND_SZ`, and rewriting it as `REG_SZ` freezes every `%VAR%` already in
-it. A duplicate entry is not added twice.
+it. A duplicate entry is not added twice. An uninstall takes out the entry that was
+added and leaves what others have added since.
 
 The shortcut target must be a real, well-formed executable if it is an `.exe`.
 `IPersistFile::Save` resolves the target while writing the link, and a file with
@@ -264,7 +270,8 @@ service path is the unquoted service path vulnerability: Windows tries
 `C:\Program.exe` before `C:\Program Files\...`.
 
 A service that already exists is reconfigured rather than recreated, and is
-**not** recorded for deletion, because this install did not create it. Stopping
+**not** recorded for deletion, because this install did not create it. One that an
+earlier version of the product created stays recorded through an update. Stopping
 waits for the service to actually reach STOPPED: `ControlService` returning
 success only means the stop was accepted, and deleting a running service marks
 it for deletion until every handle closes, which is how a reinstall hits

@@ -15,6 +15,7 @@
 #include "folders.h"
 #include "journal.h"
 #include "services.h"
+#include "undo.h"
 #include "hooks.h"
 #include "lwi/options.h"
 #include "lwi/win_file.h"
@@ -389,6 +390,7 @@ void carry_over(const std::wstring& install_dir, const InstallRecord& previous,
         return exists(install_dir + L"\\" + relative);
     });
     merge(previous.shortcuts, record.shortcuts, is_file);
+    record.undo = carry_over_undo(previous.undo, record.undo);
 }
 
 std::string kept_message(const std::vector<std::wstring>& kept)
@@ -1085,6 +1087,23 @@ Status run_install(const ContainerReader& reader, const Config& config, const In
     InstallRecord previous;
     const bool has_previous = previous.load(plan.install_dir).is_ok();
 
+    // The same as it is on disk, readable or not, for a failure after the new
+    // one has been written.
+    const std::wstring manifest_path =
+        plan.install_dir + L"\\" + kMetaDir + L"\\" + kManifestName;
+    std::vector<uint8_t> previous_manifest;
+    const bool had_manifest = read_whole_file(manifest_path, previous_manifest).is_ok();
+    bool manifest_written = false;
+
+    // What a failed update has to put back, beyond what undoing it restores.
+    RegistrySnapshot installed;
+    if (has_previous && _wcsicmp(previous.arp_key.c_str(), plan.product.c_str()) == 0)
+    {
+        name_path_entries(config, plan, previous.undo);
+        snapshot_associations(previous.undo, installed);
+        installed.add_tree(scope_root(previous.scope), kUninstallPath + previous.arp_key);
+    }
+
     Journal journal;
     if (Status s = journal.begin(plan.install_dir); !s)
     {
@@ -1106,6 +1125,20 @@ Status run_install(const ContainerReader& reader, const Config& config, const In
         revert_associations(record);
         revert_services(record);
         revert_actions(record);
+        installed.restore();
+        if (manifest_written)
+        {
+            // Left in place it would describe an install that does not exist,
+            // and the next one would take its undo state over.
+            if (had_manifest)
+            {
+                write_whole_file(manifest_path, previous_manifest);
+            }
+            else
+            {
+                DeleteFileW(long_path(manifest_path).c_str());
+            }
+        }
         const Undone undone = journal.rollback();
         if (!undone.kept.empty())
         {
@@ -1369,6 +1402,7 @@ Status run_install(const ContainerReader& reader, const Config& config, const In
         carry_over(plan.install_dir, previous, manifest);
     }
 
+    manifest_written = true;
     if (Status s = manifest.save(plan.install_dir); !s)
     {
         return abort(s);
@@ -1541,6 +1575,13 @@ Status run_uninstall(const std::wstring& install_dir, std::vector<std::string>* 
     if (accounted.size() == 1)
     {
         remove_file(install_dir + L"\\" + kMetaDir + L"\\" + kManifestName);
+    }
+    else
+    {
+        // Undone already. If finish_uninstall never runs, a later install would
+        // otherwise carry it over and undo it a second time.
+        record.undo = Config{};
+        record.save(install_dir);
     }
 
     // Name them. The uninstaller cannot close whatever holds these, and it is

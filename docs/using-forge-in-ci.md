@@ -138,6 +138,15 @@ uninstall leaves such a folder too, and names it in a warning. And a run
 with `/S` never opens a window: without a console or a redirected stdout, its
 messages used to appear in a message box.
 
+An uninstall after an update returns registry values, environment variables, PATH,
+file associations and services to what they were before the first install, from
+**v0.4.2 or later**. Before it, an update recorded what the previous version had
+written as the state to restore, so the uninstall put the product's own values
+back and left its PATH entry, extension keys and services behind. The first update
+built with v0.4.2 takes over what the record still holds. An install that was
+already updated with v0.4.1 or earlier has lost the original state, and nothing
+can bring that back.
+
 An uninstaller that cannot remove a file says which one from **v0.4.1 or
 later**. Before it, a locked file was queued for deletion at the next reboot and
 the result of that queuing was discarded, so the uninstall reported success

@@ -17,6 +17,18 @@ namespace lwi::stub
 Status apply_actions(const Config& config, const InstallPlan& plan, InstallRecord& record,
                      std::vector<std::string>* warnings);
 
+/// Names the entry that each path_append of an older version added to PATH, in
+/// the undo state of the record being updated.
+///
+/// Up to v0.4.1 the record holds only the whole PATH from before. Restoring that
+/// after an update would also take away everything other programs have added
+/// since. The entry is recognised as one that was not in PATH before and that is
+/// below the install directory or is what the new version adds. Where there is
+/// none the undo entry is dropped, and the uninstall leaves PATH alone.
+///
+/// Call before apply_actions, which changes PATH.
+void name_path_entries(const Config& config, const InstallPlan& plan, Config& undo);
+
 /// Reverses everything apply_actions recorded.
 void revert_actions(const InstallRecord& record);
 
