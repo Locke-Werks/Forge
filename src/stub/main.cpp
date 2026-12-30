@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "checks.h"
+#include "folders.h"
 #include "lwi/config.h"
 #include "lwi/container.h"
 #include "lwi/win_file.h"
@@ -192,18 +193,6 @@ int exit_code_for(const std::vector<CheckOutcome>& outcomes)
     return downgrade ? kExitOtherVersion : kExitPrerequisite;
 }
 
-std::wstring known_folder(REFKNOWNFOLDERID id)
-{
-    PWSTR path = nullptr;
-    if (FAILED(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, nullptr, &path)))
-    {
-        return {};
-    }
-    std::wstring out(path);
-    CoTaskMemFree(path);
-    return out;
-}
-
 /// Applies the command line's option overrides onto the plan.
 ///
 /// An id the config never declared is an error rather than something to ignore.
@@ -246,38 +235,6 @@ bool apply_option_overrides(const Options& options, InstallPlan& plan, std::stri
         found->selected = state;
     }
     return true;
-}
-
-/// Expands the tokens allowed in install.dir.
-///
-/// Resolved through SHGetKnownFolderPath rather than by reading environment
-/// variables, because %ProgramFiles% is rewritten by WOW64 and an environment
-/// block is inherited from whoever launched the process.
-std::wstring expand_tokens(const std::wstring& input)
-{
-    struct Token
-    {
-        const wchar_t* name;
-        const KNOWNFOLDERID* id;
-    };
-    static const Token tokens[] = {
-        {L"{ProgramFiles}", &FOLDERID_ProgramFilesX64},
-        {L"{ProgramData}", &FOLDERID_ProgramData},
-        {L"{LocalAppData}", &FOLDERID_LocalAppData},
-        {L"{LocalPrograms}", &FOLDERID_UserProgramFiles},
-        {L"{Desktop}", &FOLDERID_Desktop},
-    };
-
-    std::wstring out = input;
-    for (const Token& token : tokens)
-    {
-        const size_t pos = out.find(token.name);
-        if (pos != std::wstring::npos)
-        {
-            out.replace(pos, wcslen(token.name), known_folder(*token.id));
-        }
-    }
-    return out;
 }
 
 void write_console(const std::string& text)
@@ -545,7 +502,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
     std::wstring install_dir = options.dir;
     if (install_dir.empty())
     {
-        install_dir = expand_tokens(to_wide(config.get("install.dir")));
+        if (Status s = expand_install_dir(to_wide(config.get("install.dir")), install_dir); !s)
+        {
+            if (options.silent || options.check_only)
+            {
+                write_console("lwi: " + s.message() + "\n");
+            }
+            else
+            {
+                MessageBoxW(nullptr, to_wide(s.message()).c_str(), L"Setup",
+                            MB_ICONERROR | MB_OK);
+            }
+            return kExitFailure;
+        }
     }
     if (install_dir.empty())
     {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "folders.h"
 #include "lwi/hash.h"
 #include "lwi/win_file.h"
 #include "usercontext.h"
@@ -94,11 +95,11 @@ Expansion make_expansion(const InstallPlan& plan, HANDLE token,
     out.version = plan.version;
     out.prior_version = prior_version;
     out.product = plan.product;
-    out.user_profile = known_folder_for(FOLDERID_Profile, token);
-    out.user_local_appdata = known_folder_for(FOLDERID_LocalAppData, token);
-    out.user_appdata = known_folder_for(FOLDERID_RoamingAppData, token);
-    out.user_desktop = known_folder_for(FOLDERID_Desktop, token);
-    out.user_programs = known_folder_for(FOLDERID_Programs, token);
+    out.user_profile = known_folder(FOLDERID_Profile, token);
+    out.user_local_appdata = known_folder(FOLDERID_LocalAppData, token);
+    out.user_appdata = known_folder(FOLDERID_RoamingAppData, token);
+    out.user_desktop = known_folder(FOLDERID_Desktop, token);
+    out.user_programs = known_folder(FOLDERID_Programs, token);
     return out;
 }
 

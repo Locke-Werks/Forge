@@ -63,14 +63,6 @@ class UserContext
 /// which is correct: it is not the interactive user either.
 bool process_is_elevated();
 
-/// A known folder resolved against a specific user's token, or the current one
-/// when token is null.
-///
-/// SHGetKnownFolderPath takes a token for exactly this reason. Reading
-/// %LOCALAPPDATA% out of the environment instead returns whatever the elevated
-/// process inherited, which is the wrong profile in the case that matters.
-std::wstring known_folder_for(REFKNOWNFOLDERID id, HANDLE token);
-
 struct ProcessResult
 {
     bool ran = false;

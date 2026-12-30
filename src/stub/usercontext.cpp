@@ -208,18 +208,6 @@ Status UserContext::acquire(UserContext& out)
                              why_session + ")");
 }
 
-std::wstring known_folder_for(REFKNOWNFOLDERID id, HANDLE token)
-{
-    PWSTR path = nullptr;
-    if (FAILED(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, token, &path)))
-    {
-        return {};
-    }
-    std::wstring out(path);
-    CoTaskMemFree(path);
-    return out;
-}
-
 ProcessResult run_process_as(HANDLE token, const std::wstring& exe,
                              const std::wstring& command_line, const std::wstring& working_dir,
                              DWORD timeout_ms)

@@ -11,6 +11,7 @@
 #include <algorithm>
 
 #include "actions.h"
+#include "folders.h"
 #include "journal.h"
 #include "services.h"
 #include "hooks.h"
@@ -26,18 +27,6 @@ constexpr const wchar_t* kUninstallPath =
     L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\";
 
 constexpr const wchar_t* kManifestName = L"install.manifest";
-
-std::wstring known_folder(REFKNOWNFOLDERID id)
-{
-    PWSTR path = nullptr;
-    if (FAILED(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, nullptr, &path)))
-    {
-        return {};
-    }
-    std::wstring out(path);
-    CoTaskMemFree(path);
-    return out;
-}
 
 Status ensure_directory(const std::wstring& path)
 {
