@@ -208,7 +208,7 @@ on:
 env:
   # Pin it. One place to bump, and a Forge release cannot silently change what
   # this job produces. See the version note under "Getting lwforge and lwstub".
-  FORGE_VERSION: v0.4.1
+  FORGE_VERSION: v0.4.2
 
 jobs:
   release:
