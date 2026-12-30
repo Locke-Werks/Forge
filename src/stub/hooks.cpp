@@ -103,36 +103,48 @@ Expansion make_expansion(const InstallPlan& plan, HANDLE token,
     return out;
 }
 
-std::wstring expand(const std::wstring& text, const Expansion& values)
+/// Fails, naming the token, when the text uses a folder that could not be
+/// resolved. "{UserDesktop}\\x" with nothing in front is a path on whatever drive
+/// the hook runs from. The other tokens are text, and {PriorVersion} is empty on
+/// purpose whenever nothing is being replaced.
+bool expand(const std::wstring& text, const Expansion& values, std::wstring& out,
+            std::string& why)
 {
     struct Token
     {
         const wchar_t* name;
         const std::wstring* value;
+        bool folder;
     };
     const Token tokens[] = {
-        {L"{InstallDir}", &values.install_dir},
-        {L"{Version}", &values.version},
-        {L"{PriorVersion}", &values.prior_version},
-        {L"{Product}", &values.product},
-        {L"{UserProfile}", &values.user_profile},
-        {L"{UserLocalAppData}", &values.user_local_appdata},
-        {L"{UserAppData}", &values.user_appdata},
-        {L"{UserDesktop}", &values.user_desktop},
-        {L"{UserPrograms}", &values.user_programs},
+        {L"{InstallDir}", &values.install_dir, true},
+        {L"{Version}", &values.version, false},
+        {L"{PriorVersion}", &values.prior_version, false},
+        {L"{Product}", &values.product, false},
+        {L"{UserProfile}", &values.user_profile, true},
+        {L"{UserLocalAppData}", &values.user_local_appdata, true},
+        {L"{UserAppData}", &values.user_appdata, true},
+        {L"{UserDesktop}", &values.user_desktop, true},
+        {L"{UserPrograms}", &values.user_programs, true},
     };
 
-    std::wstring out = text;
+    out = text;
     for (const Token& token : tokens)
     {
         size_t pos = out.find(token.name);
+        if (pos != std::wstring::npos && token.folder && token.value->empty())
+        {
+            why = "Windows could not say where " + to_utf8(token.name) +
+                  " is for the account this hook runs as, so it was not run";
+            return false;
+        }
         while (pos != std::wstring::npos)
         {
             out.replace(pos, wcslen(token.name), *token.value);
             pos = out.find(token.name, pos + token.value->size());
         }
     }
-    return out;
+    return true;
 }
 
 } // namespace
@@ -352,11 +364,22 @@ bool run_hooks(Phase phase, const Config& config, const InstallPlan& plan,
         // an operator, a redirect, or a second command.
         std::wstring command = quote_argument(exe);
         const size_t arg_count = config.array_size(prefix + "args");
-        for (size_t a = 0; a < arg_count; ++a)
+        bool expanded = true;
+        for (size_t a = 0; a < arg_count && expanded; ++a)
         {
-            const std::wstring argument =
-                expand(to_wide(config.get(prefix + "args." + std::to_string(a))), values);
+            std::wstring argument;
+            expanded = expand(to_wide(config.get(prefix + "args." + std::to_string(a))), values,
+                              argument, outcome.detail);
             command += L" " + quote_argument(argument);
+        }
+        if (!expanded)
+        {
+            outcomes.push_back(outcome);
+            if (outcome.vital)
+            {
+                return false;
+            }
+            continue;
         }
 
         const DWORD timeout =

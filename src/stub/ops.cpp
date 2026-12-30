@@ -661,9 +661,116 @@ std::wstring installed_version(const InstallPlan& plan)
     return version;
 }
 
+std::wstring installed_location(const InstallPlan& plan)
+{
+    const std::wstring path = kUninstallPath + plan.product;
+    constexpr DWORD kFlags = RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY;
+    DWORD size = 0;
+    if (RegGetValueW(scope_root(plan.scope), path.c_str(), L"InstallLocation", kFlags, nullptr,
+                     nullptr, &size) != ERROR_SUCCESS)
+    {
+        return {};
+    }
+    std::wstring value(size / sizeof(wchar_t) + 1, L'\0');
+    size = static_cast<DWORD>(value.size() * sizeof(wchar_t));
+    if (RegGetValueW(scope_root(plan.scope), path.c_str(), L"InstallLocation", kFlags, nullptr,
+                     value.data(), &size) != ERROR_SUCCESS)
+    {
+        return {};
+    }
+    value.resize(wcslen(value.c_str()));
+    return value;
+}
+
+std::vector<std::wstring> fixed_drives()
+{
+    std::vector<std::wstring> out;
+    const DWORD present = GetLogicalDrives();
+    for (int i = 0; i < 26; ++i)
+    {
+        if ((present & (1u << i)) == 0)
+        {
+            continue;
+        }
+        const std::wstring drive = std::wstring(1, static_cast<wchar_t>(L'A' + i)) + L":";
+        if (GetDriveTypeW((drive + L"\\").c_str()) == DRIVE_FIXED)
+        {
+            out.push_back(drive);
+        }
+    }
+    return out;
+}
+
+std::string settle_install_dir(const std::wstring& recorded,
+                               const std::vector<std::wstring>& drives, bool dir_was_given,
+                               InstallPlan& plan)
+{
+    if (recorded.empty() || is_full_path(recorded))
+    {
+        return {};
+    }
+
+    std::vector<std::wstring> found;
+    const std::wstring rooted = normalize_path(recorded);
+    if (rooted.size() > 1 && rooted[0] == L'\\' && rooted[1] != L'\\')
+    {
+        for (const std::wstring& drive : drives)
+        {
+            InstallRecord record;
+            // arp_key rather than product, which manifests before 0.4.0 lack.
+            if (record.load(drive + rooted) && record.scope == plan.scope &&
+                _wcsicmp(record.arp_key.c_str(), plan.product.c_str()) == 0)
+            {
+                found.push_back(drive + rooted);
+            }
+        }
+    }
+
+    if (found.size() == 1)
+    {
+        if (!dir_was_given)
+        {
+            plan.install_dir = found[0];
+            return {};
+        }
+        if (_wcsicmp(normalize_path(plan.install_dir).c_str(), found[0].c_str()) == 0)
+        {
+            return {};
+        }
+    }
+
+    std::string note = "An earlier setup recorded its folder as \"" + to_utf8(recorded) +
+                       "\", without a drive. ";
+    if (found.empty())
+    {
+        note += "No folder with that installation was found, so nothing was done about it.";
+    }
+    else
+    {
+        note += "That copy was left alone in:";
+        for (const std::wstring& dir : found)
+        {
+            note += " " + to_utf8(dir);
+        }
+        note += ". Delete it by hand if you no longer need it; do not run its uninstaller, which "
+                "would remove the entry and shortcuts of this installation.";
+    }
+    note += " This setup uses " + to_utf8(plan.install_dir) + ".";
+    return note;
+}
+
 Status run_install(const ContainerReader& reader, const Config& config, const InstallPlan& plan,
                    const ProgressFn& progress, std::vector<std::string>* warnings)
 {
+    // The caller has checked already. Checked again because from here on every
+    // path is built on this one, and without a drive they would all follow the
+    // working directory.
+    if (!is_full_path(plan.install_dir))
+    {
+        return Status::error(Code::InvalidArgument,
+                             "not a full path: \"" + to_utf8(plan.install_dir) + "\"");
+    }
+
     InstallRecord record;
     record.scope = plan.scope;
 
@@ -885,20 +992,26 @@ Status run_install(const ContainerReader& reader, const Config& config, const In
         std::wstring folder;
         if (where == "desktop")
         {
-            folder = known_folder(plan.scope == Scope::Machine ? FOLDERID_PublicDesktop
-                                                              : FOLDERID_Desktop);
+            folder = create_known_folder(plan.scope == Scope::Machine ? FOLDERID_PublicDesktop
+                                                                     : FOLDERID_Desktop);
         }
         else
         {
-            folder = known_folder(plan.scope == Scope::Machine ? FOLDERID_CommonPrograms
-                                                              : FOLDERID_Programs);
-        }
-        if (folder.empty())
-        {
-            continue;
+            folder = create_known_folder(plan.scope == Scope::Machine ? FOLDERID_CommonPrograms
+                                                                     : FOLDERID_Programs);
         }
 
         const std::wstring name = to_wide(config.get(prefix + "name", config.get("product.name")));
+        if (folder.empty())
+        {
+            if (warnings != nullptr)
+            {
+                warnings->push_back("shortcut " + to_utf8(name) + ": Windows could not say where " +
+                                    where + " is for this account");
+            }
+            continue;
+        }
+
         const std::wstring link = folder + L"\\" + name + L".lnk";
 
         // A failed shortcut is not a failed install: the product is on disk and
@@ -987,6 +1100,15 @@ Status run_install(const ContainerReader& reader, const Config& config, const In
 Status run_uninstall(const std::wstring& install_dir, std::vector<std::string>* warnings,
                      bool* vital_hook_failed)
 {
+    // The caller has checked already. Checked again because from here on every
+    // path is built on this one, and without a drive they would all follow the
+    // working directory.
+    if (!is_full_path(install_dir))
+    {
+        return Status::error(Code::InvalidArgument,
+                             "not a full path: \"" + to_utf8(install_dir) + "\"");
+    }
+
     InstallRecord record;
     if (Status s = record.load(install_dir); !s)
     {

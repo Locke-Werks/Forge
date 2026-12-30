@@ -177,4 +177,27 @@ Status run_uninstall(const std::wstring& install_dir,
 /// Detects an already-installed version. Returns an empty string when absent.
 std::wstring installed_version(const InstallPlan& plan);
 
+/// The InstallLocation in Add/Remove Programs for this product, empty when there
+/// is none.
+std::wstring installed_location(const InstallPlan& plan);
+
+/// The roots of the fixed drives, without a trailing backslash.
+std::vector<std::wstring> fixed_drives();
+
+/// Points an update at an install whose recorded location has no drive.
+///
+/// Up to 0.4.1, {LocalPrograms} on an account without a Programs folder expanded
+/// to nothing, so the product went to the root of the current drive and
+/// "\Thing" was recorded. Installing to the proper place now would overwrite
+/// that record and strand the old copy, so the update goes where the product
+/// already is, and records it in full.
+///
+/// Only a folder whose own manifest names this product and scope counts, on
+/// exactly one of the drives. Otherwise, or when the directory was given on the
+/// command line, the plan is left as it is and the text returned says that the
+/// old copy was left alone. Nothing is ever removed here.
+std::string settle_install_dir(const std::wstring& recorded,
+                               const std::vector<std::wstring>& drives, bool dir_was_given,
+                               InstallPlan& plan);
+
 } // namespace lwi::stub

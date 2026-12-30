@@ -46,7 +46,12 @@ These five, and nowhere else.
 
 Known folders are resolved through `SHGetKnownFolderPath`, not environment
 variables: `%ProgramFiles%` is rewritten by WOW64 and an environment block is
-inherited from whoever launched the process.
+inherited from whoever launched the process. The folder does not have to exist
+yet. If Windows cannot resolve it at all, setup stops with a message naming the
+token, before anything is written.
+
+The result, from here or from `/D=`, has to start with a drive or a
+`\\server\share`. Anything else is refused with 1603.
 
 ### In declarations
 
@@ -77,6 +82,9 @@ under `[[hooks.<phase>]]`.
 | `{UserDesktop}` | `FOLDERID_Desktop` |
 | `{UserPrograms}` | `FOLDERID_Programs` |
 | `{PriorVersion}` | The version already installed, or empty on a fresh install |
+
+A hook whose arguments use a `{User*}` folder that cannot be resolved does not
+run and counts as failed, with `vital` applied as for any other failure.
 
 `{PriorVersion}` is what Add/Remove Programs holds at the moment the hook runs,
 which on every install phase is the version about to be replaced: the ARP entry
@@ -476,7 +484,7 @@ option ids in `/O:` come from `[[options]]` above.
 | Switch | Meaning |
 |---|---|
 | `/S`, `/VERYSILENT`, `/quiet`, `/q` | Fully silent, matching NSIS and what winget supplies |
-| `/D=`, `/DIR=` | Install directory, overriding `install.dir` |
+| `/D=`, `/DIR=` | Install directory as a full path, overriding `install.dir` |
 | `/O:<id>=<value>` | Set an option. `1/0`, `true/false`, `on/off`, `yes/no` |
 | `--option <id>=<value>` | The same thing, spelled out |
 | `/uninstall` | Uninstall |

@@ -94,6 +94,24 @@ itself, not for getting hold of the tools.
 
 ### Which version has what
 
+`{LocalPrograms}` works on a new Windows account from **v0.4.2 or later**, and so
+does every other known folder that does not exist yet. Before it, such a folder
+expanded to nothing: `{LocalPrograms}\Thing` installed into `\Thing` on the
+current drive and recorded that, without a drive, as the location, and a
+`free_disk_space` check failed with 0 bytes available. Any per-user product
+should move its pin.
+
+From v0.4.2 a folder that cannot be resolved stops setup, or fails the hook that
+asked for it, with a message naming the token. An install directory without a
+drive or a `\\server\share` is refused, from `/D=` as well, so a script that
+passed a relative path has to pass a full one.
+
+An update built with v0.4.2 repairs an install that recorded `\Thing`. It looks
+for `\Thing` on the fixed drives and, if exactly one has a manifest for this
+product and scope, updates it in place and records the full path. Otherwise, or
+when `/D=` names another directory, it installs normally, leaves the old copy
+alone and says so in a warning.
+
 An uninstaller that cannot remove a file says which one from **v0.4.1 or
 later**. Before it, a locked file was queued for deletion at the next reboot and
 the result of that queuing was discarded, so the uninstall reported success

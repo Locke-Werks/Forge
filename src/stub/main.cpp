@@ -455,6 +455,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
                 CloseHandle(parent);
             }
         }
+        // This deletes everything below the directory, from a process whose
+        // working directory is not the one that asked for it.
+        if (!is_full_path(options.finish_dir))
+        {
+            return kExitFailure;
+        }
         remove_directory_tree(options.finish_dir);
 
         // Schedule this copy's own removal. Best effort: MOVEFILE_DELAY_UNTIL_
@@ -499,30 +505,30 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
         return kExitFailure;
     }
 
-    std::wstring install_dir = options.dir;
-    if (install_dir.empty())
+    std::wstring install_dir;
+    if (Status s = choose_install_dir(options.dir, to_wide(config.get("install.dir")),
+                                      to_wide(config.get("product.name", "Application")),
+                                      install_dir);
+        !s)
     {
-        if (Status s = expand_install_dir(to_wide(config.get("install.dir")), install_dir); !s)
+        if (options.silent || options.check_only)
         {
-            if (options.silent || options.check_only)
-            {
-                write_console("lwi: " + s.message() + "\n");
-            }
-            else
-            {
-                MessageBoxW(nullptr, to_wide(s.message()).c_str(), L"Setup",
-                            MB_ICONERROR | MB_OK);
-            }
-            return kExitFailure;
+            write_console("lwi: " + s.message() + "\n");
         }
-    }
-    if (install_dir.empty())
-    {
-        install_dir = known_folder(FOLDERID_ProgramFilesX64) + L"\\" +
-                      to_wide(config.get("product.name", "Application"));
+        else
+        {
+            MessageBoxW(nullptr, to_wide(s.message()).c_str(), L"Setup", MB_ICONERROR | MB_OK);
+        }
+        return kExitFailure;
     }
 
     InstallPlan plan = plan_from_config(config, install_dir);
+
+    // Before the preflight and before anything is shown, so the disk that gets
+    // checked and the directory on screen are the ones the install will use.
+    const std::string location_note = settle_install_dir(installed_location(plan), fixed_drives(),
+                                                         !options.dir.empty(), plan);
+    install_dir = plan.install_dir;
 
     // Before anything else looks at the plan, and before the mutex is taken, so
     // a typo on the command line costs nothing and reports itself immediately.
@@ -548,6 +554,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
         report += "scope       " +
                   std::string(plan.scope == Scope::Machine ? "machine" : "user") + "\n";
         report += "install dir " + to_utf8(install_dir) + "\n";
+        if (!location_note.empty())
+        {
+            report += "note        " + location_note + "\n";
+        }
         report += "payload     " + std::to_string(reader.files().size()) + " files\n";
         report += "config      " + std::to_string(config.entries().size()) + " keys\n";
         if (const std::wstring prior = installed_version(plan); !prior.empty())
@@ -622,6 +632,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
         }
 
         std::vector<std::string> warnings;
+        if (!location_note.empty())
+        {
+            warnings.push_back(location_note);
+        }
         const Status s = run_install(reader, config, plan, nullptr, &warnings);
         for (const std::string& warning : warnings)
         {
@@ -696,6 +710,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
             // every recovered journal went unreported in the one mode with a
             // person watching.
             std::vector<std::string> warnings;
+            if (!location_note.empty())
+            {
+                warnings.push_back(location_note);
+            }
             const Status s =
                 run_install(reader, config, chosen, [&](float fraction, const std::wstring& status) {
                     if (wizard.cancelled())
