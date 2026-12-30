@@ -1254,4 +1254,17 @@ Status run_uninstall(const std::wstring& install_dir, std::vector<std::string>* 
     return Status::ok();
 }
 
+Status finish_uninstall(const std::wstring& install_dir)
+{
+    // This deletes everything below the directory, from a process whose
+    // working directory is not the one that asked for it.
+    if (!is_full_path(install_dir))
+    {
+        return Status::error(Code::InvalidArgument,
+                             "not a full path: \"" + to_utf8(install_dir) + "\"");
+    }
+    remove_directory_tree(install_dir);
+    return Status::ok();
+}
+
 } // namespace lwi::stub

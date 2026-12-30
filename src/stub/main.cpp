@@ -455,13 +455,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
                 CloseHandle(parent);
             }
         }
-        // This deletes everything below the directory, from a process whose
-        // working directory is not the one that asked for it.
-        if (!is_full_path(options.finish_dir))
+        if (Status s = finish_uninstall(options.finish_dir); !s)
         {
             return kExitFailure;
         }
-        remove_directory_tree(options.finish_dir);
 
         // Schedule this copy's own removal. Best effort: MOVEFILE_DELAY_UNTIL_
         // REBOOT needs administrator rights, so an unelevated per-user

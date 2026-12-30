@@ -174,7 +174,11 @@ Status run_uninstall(const std::wstring& install_dir,
                      std::vector<std::string>* warnings = nullptr,
                      bool* vital_hook_failed = nullptr);
 
-/// Detects an already-installed version. Returns an empty string when absent.
+/// The last step of an uninstall, run from a copy of the uninstaller outside the
+/// install directory once run_uninstall has returned and its process has exited.
+Status finish_uninstall(const std::wstring& install_dir);
+
+/// Detects an already-installed version.Returns an empty string when absent.
 std::wstring installed_version(const InstallPlan& plan);
 
 /// The InstallLocation in Add/Remove Programs for this product, empty when there
